@@ -104,8 +104,8 @@ their service managers are outside this project's systemd setup.
 
 The [NWS API documentation](https://www.weather.gov/documentation/services-web-api)
 requires an identifying HTTP `User-Agent`. Choose an application name/version
-and include your contact email or project URL. In the existing `[api]` section,
-set:
+and include your contact email or project URL. In the existing `[api]` section
+of the config.toml file, set:
 
 ```toml
 user_agent = "nws-to-tak/1.0 (contact: weather-admin@example.org)"
