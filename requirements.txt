@@ -1,0 +1,8 @@
+# Shared, tested geometry/coordinate versions for Python 3.10 and newer.
+shapely==2.1.2
+pyproj==3.7.1
+# This backend consistently decodes MGRS references at the cell's southwest corner.
+mgrs==1.5.4
+# Older MGRS wheels use packaging.tags to locate their native library.
+packaging>=23,<27
+tomli>=2.0,<3; python_version < "3.11"

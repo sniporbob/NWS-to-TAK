@@ -1,0 +1,287 @@
+# NWS to TAK. Python 3.10+. Copy to config.toml and edit your local settings.
+# Paths below are relative to THIS config file; CLI paths are relative to your shell.
+# NWS requests use the User-Agent below. No TAK traffic is sent during --dry-run.
+
+[api]
+# NWS requires an identifying HTTP User-Agent. Set your app name/version plus a
+# contact email or project URL. This is sent with every request by the script.
+# Visit https://api.weather.gov/ and use Authorize -> userAgent to configure the
+# same value for interactive website requests; that does not configure this script
+# or register the value globally. See README.md: "NWS User-Agent and website Authorize".
+user_agent = "nws-to-tak/1.0 (contact: your-email@example.com)"
+areas = []                 # Optional API restriction, e.g. ["TN", "NC", "VA"].
+                           # [] fetches nationally; an enabled region box then filters locally.
+                           # Include ALL states/marine areas crossing your box if restricting.
+poll_seconds = 60          # Minimum 15; 60 recommended. Full refresh each poll.
+timeout_seconds = 25
+retries = 2                # Retries AFTER the initial HTTP attempt.
+request_interval_seconds = 0.25 # Global request pacing across zone workers.
+zone_workers = 4
+zone_cache_hours = 24       # Zone boundaries change; periodically fetch them again.
+resolve_zones = true       # Include alerts with geometry:null using affectedZones URLs.
+
+[region]
+enabled = true            # false disables the box; api.areas alone then selects geography.
+                          # Removing the whole [region] section also disables the box.
+format = "dd"              # dd | utm | mgrs. All coordinates use WGS84.
+bbox = [-84.5, 35.5, -83.0, 36.6] # [WEST, SOUTH, EAST, NORTH]; East TN example.
+clip = false               # false: retain full intersecting polygon components.
+                           # true: crop drawings AND geofences to the box.
+# For UTM/MGRS, replace format and add one of these corners settings.
+# Southwest then northeast, converted into a latitude/longitude-aligned box.
+# UTM hemisphere N/S is NOT the MGRS latitude-band letter.
+# format = "utm"
+# corners = [
+#   {zone=16, hemisphere="N", easting=726756.37, northing=3931367.30},
+#   {zone=17, hemisphere="N", easting=321109.46, northing=4052362.55},
+# ]
+# format = "mgrs"
+# corners = ["16SGE2675631367", "17SLA2110952362"] # Whitespace allowed.
+# For a dateline-crossing DD box, use west > east, e.g. [170, 50, -170, 65].
+
+[filters]
+all_event_types = false    # true ignores event_types (including future/new NWS types).
+# Full event-type list from api.weather.gov/alerts/types when this release was built.
+# Uncomment desired types. Exact spelling/capitalization matters.
+# The list can change: --list-alert-types retrieves the current API list.
+event_types = [
+    # "911 Telephone Outage",
+    # "Administrative Message",
+    "Air Quality Alert",
+    "Air Stagnation Advisory",
+    "Ashfall Advisory",
+    "Ashfall Warning",
+    "Avalanche Advisory",
+    "Avalanche Warning",
+    "Avalanche Watch",
+    "Beach Hazards Statement",
+    "Blizzard Warning",
+    "Blowing Dust Advisory",
+    "Blowing Dust Warning",
+    # "Blue Alert",
+    "Brisk Wind Advisory",
+    # "Child Abduction Emergency",
+    "Civil Danger Warning",
+    "Civil Emergency Message",
+    "Coastal Flood Advisory",
+    "Coastal Flood Statement",
+    "Coastal Flood Warning",
+    "Coastal Flood Watch",
+    "Cold Weather Advisory",
+    "Dense Fog Advisory",
+    "Dense Smoke Advisory",
+    "Dust Advisory",
+    "Dust Storm Warning",
+    "Earthquake Warning",
+    "Evacuation Immediate",
+    "Extreme Heat Warning",
+    "Extreme Heat Watch",
+    "Extreme Cold Warning",
+    "Extreme Cold Watch",
+    "Extreme Fire Danger",
+    "Extreme Wind Warning",
+    "Fire Warning",
+    "Fire Weather Watch",
+    "Flash Flood Statement",
+    "Flash Flood Warning",
+    "Flash Flood Watch",
+    "Flood Advisory",
+    "Flood Statement",
+    "Flood Warning",
+    "Flood Watch",
+    "Freeze Warning",
+    "Freeze Watch",
+    "Freezing Fog Advisory",
+    "Freezing Spray Advisory",
+    "Frost Advisory",
+    "Gale Warning",
+    "Gale Watch",
+    "Hazardous Materials Warning",
+    "Hazardous Seas Warning",
+    "Hazardous Seas Watch",
+    # "Hazardous Weather Outlook",
+    "Heat Advisory",
+    "Heavy Freezing Spray Warning",
+    "Heavy Freezing Spray Watch",
+    "High Surf Advisory",
+    "High Surf Warning",
+    "High Wind Warning",
+    "High Wind Watch",
+    "Hurricane Force Wind Warning",
+    "Hurricane Force Wind Watch",
+    "Hurricane Warning",
+    "Hurricane Watch",
+    # "Hydrologic Outlook",
+    "Ice Storm Warning",
+    "Lake Effect Snow Warning",
+    "Lake Wind Advisory",
+    "Lakeshore Flood Advisory",
+    "Lakeshore Flood Statement",
+    "Lakeshore Flood Warning",
+    "Lakeshore Flood Watch",
+    # "Law Enforcement Warning",
+    "Local Area Emergency",
+    "Low Water Advisory",
+    "Marine Weather Statement",
+    "Nuclear Power Plant Warning",
+    "Radiological Hazard Warning",
+    "Red Flag Warning",
+    "Rip Current Statement",
+    "Severe Thunderstorm Warning",
+    "Severe Thunderstorm Watch",
+    "Severe Weather Statement",
+    "Shelter In Place Warning",
+    # "Short Term Forecast",
+    "Small Craft Advisory",
+    "Snow Squall Warning",
+    "Special Marine Warning",
+    "Special Weather Statement",
+    "Storm Surge Warning",
+    "Storm Surge Watch",
+    "Storm Warning",
+    "Storm Watch",
+    # "Test",
+    "Tornado Warning",
+    "Tornado Watch",
+    "Tropical Cyclone Local Statement",
+    "Tropical Storm Warning",
+    "Tropical Storm Watch",
+    "Tsunami Advisory",
+    "Tsunami Warning",
+    "Tsunami Watch",
+    "Typhoon Warning",
+    "Typhoon Watch",
+    "Volcano Warning",
+    "Wind Advisory",
+    "Winter Storm Warning",
+    "Winter Storm Watch",
+    "Winter Weather Advisory",
+]
+severities = [
+    "Extreme",
+    "Severe",
+    "Moderate",
+    "Minor",
+    # "Unknown",
+]
+statuses = [
+    "Actual",
+    # "Exercise",
+    # "System",
+    # "Test",
+    # "Draft",
+]
+# Empty = no extra restriction. Full allowed values are shown in comments.
+urgencies = []   # ["Immediate", "Expected", "Future", "Past", "Unknown"]
+certainties = [] # ["Observed", "Likely", "Possible", "Unlikely", "Unknown"]
+
+[tak]
+protocol = "tcp"          # tcp | udp | tls (TLS over TCP).
+tcp_mode = "stream"       # TCP only: stream = all events in one connection (default).
+                          # single = one event/connection; optional receiver compatibility.
+host = "127.0.0.1"        # Replace with TAK Server IP or hostname; no scheme or port.
+port = 8087               # Replace with YOUR configured CoT input port.
+timeout_seconds = 15
+namespace = "nws-weather" # Unique per independent feed/region; keep stable across restarts.
+callsign_prefix = "NWS"
+stale_seconds = 300       # Minimum twice poll_seconds; capped by alert expiry/ends.
+archive = false           # true asks TAK clients to persist drawings locally.
+labels = true
+max_event_bytes = 1000000 # TCP/TLS event limit (your server may impose a smaller limit).
+udp_max_bytes = 60000     # One complete event/datagram, NEVER fragment XML manually.
+send_interval_seconds = 0.05 # Gap BETWEEN events, including separate TCP connections.
+                            # Try 1.0 when a receiver drops messages sent in a burst.
+                            # FreeTAKServer may need a longer interval (e.g. 3.0).
+# Repeat removal on subsequent polls to help clients that missed a packet.
+# --once sends one deletion attempt; remaining attempts persist until a later run.
+delete_repeats = 3
+
+[tls]
+# Used only for protocol="tls". PEM files, not a .p12/.pfx bundle.
+# Server certificate + hostname verification is always enabled.
+ca_file = ""             # e.g. "certs/ca.pem"; empty uses OS trust roots.
+cert_file = ""           # e.g. "certs/client.pem"; empty for server-only TLS.
+key_file = ""            # e.g. "certs/client.key"; required with cert_file.
+key_password_env = ""    # Optional env var NAME holding an encrypted key's password.
+server_hostname = ""     # Certificate DNS name when host is an IP; empty uses host.
+
+[geometry]
+simplify_meters = 0       # 0 preserves detail. Try 25-100 for huge polygons; approximation.
+max_parts_per_alert = 2000 # Exceeding a limit logs an error; never silently drops vertices.
+
+[style]
+# Colors use #RRGGBB. Fill alpha is 0..255: 0 fully transparent, 255 fully opaque.
+# A higher fill_opacity makes the fill more solid; a lower value makes it more transparent.
+# Stroke colors are opaque. No need to calculate signed TAK colors.
+stroke_color = "#FFAA00"
+fill_color = "#FFAA00"
+fill_opacity = 45           # 0 = fully transparent; 255 = fully opaque. Higher = less transparent.
+stroke_weight = 3.0
+
+# Priority: base style -> severity override -> exact event override.
+# Both override kinds accept stroke_color, fill_color, stroke_weight, fill_opacity.
+[style.by_severity.Extreme]
+stroke_color = "#FF0000"
+fill_color = "#FF0000"
+fill_opacity = 65
+stroke_weight = 3.0
+
+[style.by_severity.Severe]
+stroke_color = "#FF6600"
+fill_color = "#FF6600"
+
+[style.by_severity.Moderate]
+stroke_color = "#FFCC00"
+fill_color = "#FFCC00"
+
+[style.by_severity.Minor]
+stroke_color = "#00BFFF"
+fill_color = "#00BFFF"
+
+[style.by_severity.Unknown]
+stroke_color = "#AAAAAA"
+fill_color = "#AAAAAA"
+
+[style.by_event."Tornado Warning"]
+stroke_color = "#FF0000"
+fill_color = "#FF0000"
+stroke_weight = 4.0
+
+[style.by_event."Severe Thunderstorm Warning"]
+stroke_color = "#FFFF00"
+fill_color = "#FFFF00"
+
+[style.by_event."Flash Flood Warning"]
+stroke_color = "#00FF00"
+fill_color = "#00FF00"
+
+# Add more overrides using the exact event name. All supported parameters are shown:
+# [style.by_event."Winter Storm Warning"]
+# stroke_color = "#FF69B4"
+# fill_color = "#FF69B4"
+# stroke_weight = 3.0
+# fill_opacity = 45 # 0 transparent, 255 opaque; increase to make the fill more solid.
+
+[geofence]
+# Emitted as ATAK __geofence metadata. Monitoring/notifications run on each client.
+# Verify behavior on your ATAK version before depending on it operationally.
+enabled = false
+# Optional selectors apply ONLY to adding geofence metadata, not to drawing alerts.
+# With enabled=true and BOTH lists empty, every published alert gets a geofence.
+# If either list is populated, an event type OR severity match adds a geofence.
+# Empty lists contribute no matches when the other list is populated.
+event_types = []          # e.g. ["Tornado Warning", "Flash Flood Warning"]. Exact NWS names.
+severities = []           # e.g. ["Extreme", "Severe"]. Allowed: Extreme, Severe, Moderate, Minor, Unknown.
+tracking = true
+trigger = "Entry"        # Entry | Exit | Both. Case-sensitive.
+monitor = "TAKUsers"     # TAKUsers | Friendly | Hostile | All | Custom.
+monitor_uids = []         # Required for Custom; exact TAK object UIDs.
+bounding_sphere_meters = 160000 # Nearby-object search radius, NOT a warning buffer.
+                         # Increased automatically to cover each polygon (max 5000 km).
+elevation_monitored = false
+min_elevation_m_hae = -1000000 # Meters height above ellipsoid, NOT feet/MSL.
+max_elevation_m_hae = 1000000
+
+[storage]
+state_file = "runtime/state.json" # Retains owned UIDs and pending deletes across restarts.
+cache_dir = "runtime/zones"       # Cached NWS zone polygons; safe to delete when stopped.

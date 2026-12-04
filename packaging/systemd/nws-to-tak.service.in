@@ -1,0 +1,26 @@
+# Managed by nws-to-tak systemd installer.
+[Unit]
+Description=NWS weather alert polygons to TAK
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=${USER}
+Group=${GROUP}
+WorkingDirectory=${WORKING_DIRECTORY}
+ExecStart=${EXEC_START}
+Restart=on-failure
+RestartSec=10
+RestartPreventExitStatus=2
+TimeoutStopSec=120
+Environment=PYTHONDONTWRITEBYTECODE=1
+${ENVIRONMENT_FILE}
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=full
+ReadWritePaths=${WRITABLE_PATHS}
+
+[Install]
+WantedBy=multi-user.target
