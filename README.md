@@ -5,6 +5,8 @@ drawing shapes. The bridge polls the NWS API, resolves linked zone boundaries
 when an alert has no polygon, filters the results, and submits them to a
 configured hostname/IP and port over TCP, TLS/TCP, or UDP.
 
+<img src=https://github.com/sniporbob/NWS-to-TAK/blob/main/images/ReadmeImg.png>
+
 Version **1.0.0**.
 Check with `python nws_to_tak.py --version`.
 Python **3.10+** is required.
