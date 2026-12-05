@@ -7,9 +7,11 @@ configured hostname/IP and port over TCP, TLS/TCP, or UDP.
 
 <img src=https://github.com/sniporbob/NWS-to-TAK/blob/main/images/ReadmeImg.png>
 
-Version **1.0.0**.
+Version **1.0.2**.
 Check with `python nws_to_tak.py --version`.
 Python **3.10+** is required.
+
+New in V1.0.2: Split large polygons so they aren't rejected by TAK Server. Use event end date instead of message expiration date.
 
 Features include optional DD/UTM/MGRS bounding boxes, state/marine-area
 selection, the full NWS event-type list, CAP severity/status filters, per-event
