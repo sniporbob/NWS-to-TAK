@@ -56,7 +56,10 @@ except ImportError as exc:
         f'Missing dependency: {exc}. Run: "{sys.executable}" -m pip install -r requirements.txt'
     )
 
-VERSION = "1.0.0"
+VERSION = "1.0.2"
+# ATAK Common Commo's streaming receiver has a UDP-sized per-message buffer,
+# even over TCP/TLS. Leave headroom for XML/protobuf transport framing.
+ATAK_DRAWING_BYTES = 60000
 UTC = timezone.utc
 LOG = logging.getLogger("nws_tak")
 STOP = threading.Event()
@@ -76,7 +79,7 @@ DEFAULTS = {
     "tak": {"protocol": "tcp", "tcp_mode": "stream", "host": "127.0.0.1", "port": 8087,
             "timeout_seconds": 15, "namespace": "nws-weather",
             "callsign_prefix": "NWS", "stale_seconds": 300,
-            "archive": False, "labels": True, "max_event_bytes": 1000000,
+            "archive": False, "labels": True, "max_event_bytes": 60000,
             "udp_max_bytes": 60000, "send_interval_seconds": 0.05,
             "delete_repeats": 3},
     "tls": {"ca_file": "", "cert_file": "", "key_file": "",
@@ -544,10 +547,11 @@ def alert_id(feature):
 
 
 def expiration(props):
-    times = [date(props.get(key)) for key in ("expires", "ends") if props.get(key)]
-    if not times:
-        raise ValueError("Alert has neither expires nor ends")
-    return min(times)
+    """Hazard lifetime: NWS ends is distinct from CAP message-information expiry."""
+    for key in ("ends", "expires"):
+        if props.get(key):
+            return date(props[key])
+    raise ValueError("Alert has neither ends nor expires")
 
 
 def selected(props, filters):
@@ -608,7 +612,11 @@ def cot_polygon(uid, poly, props, cfg, now, expires, source):
     text = [props.get("headline") or props.get("event", "Alert"),
             f"Severity: {props.get('severity')} | Urgency: {props.get('urgency')} | Certainty: {props.get('certainty')}",
             f"Area: {props.get('areaDesc', '')}",
-            f"Sent: {props.get('sent', '')} | Onset: {props.get('onset', '')} | Expires: {iso(expires)}",
+            f"Sent: {props.get('sent', '')} | Onset: {props.get('onset', '')}",
+            f"Message expires: {props.get('expires') or 'not specified'} | Event ends: {props.get('ends') or 'not specified'}",
+            f"Drawing lifetime limit: {iso(expires)}",
+            ("Message information is past its expiry; the supplied alert still has a future event end."
+             if props.get("expires") and date(props["expires"]) <= now < expires else ""),
             f"Geometry: {source}" + ("; clipped to configured box"
                                       if cfg["_roi"] is not None and cfg["region"]["clip"] else ""),
             props.get("description", ""), props.get("instruction", ""),
@@ -642,6 +650,70 @@ def cot_delete(uid, record, now):
     return ET.tostring(event, encoding="utf-8")
 
 
+def drawing_byte_limit(cfg):
+    key = "udp_max_bytes" if cfg["tak"]["protocol"] == "udp" else "max_event_bytes"
+    return min(cfg["tak"][key], ATAK_DRAWING_BYTES)
+
+
+def packet_size(packet, cfg):
+    return len(packet if cfg["tak"]["protocol"] == "udp" else cot_document(packet))
+
+
+def fit_drawing_parts(parts, uid_prefix, props, cfg, now, expires, source):
+    """Partition oversized drawings spatially, preserving the complete geometry."""
+    limit = drawing_byte_limit(cfg)
+    maximum = cfg["geometry"]["max_parts_per_alert"]
+    # Reserve the widest possible part index before deterministic final ordering.
+    probe_uid = f"{uid_prefix}-{maximum - 1}"
+    todo, result = list(parts), []
+    if len(todo) > maximum:
+        raise ValueError(f"Alert has {len(todo)} polygon parts; exceeds max_parts_per_alert")
+    split_count, largest = 0, 0
+    while todo:
+        part = todo.pop()
+        packet, _ = cot_polygon(probe_uid, part, props, cfg, now, expires, source)
+        size = packet_size(packet, cfg)
+        largest = max(largest, size)
+        if size <= limit:
+            result.append(part)
+            continue
+        # Removing vertices cannot help when the remarks/details alone exceed the budget.
+        event = ET.fromstring(packet)
+        detail = event.find("detail")
+        for link in list(detail.findall("link")):
+            detail.remove(link)
+        if packet_size(ET.tostring(event, encoding="utf-8"), cfg) >= limit:
+            raise ValueError(f"CoT metadata alone exceeds {limit} bytes; shorten alert text or metadata")
+        coordinates = len(part.exterior.coords)
+        if coordinates <= 4:
+            raise ValueError(f"CoT is {size} bytes for a minimal polygon, limit {limit}; metadata leaves too little room")
+        if coordinates <= 5:
+            children = polygon_parts(constrained_delaunay_triangles(part))
+        else:
+            west, south, east, north = part.bounds
+            # Cut the longer physical dimension; each child is another complete ring.
+            if (east - west) * math.cos(math.radians((south + north) / 2)) >= north - south:
+                midpoint = west + (east - west) / 2
+                halves = [box(west, south, midpoint, north), box(midpoint, south, east, north)]
+            else:
+                midpoint = south + (north - south) / 2
+                halves = [box(west, south, east, midpoint), box(west, midpoint, east, north)]
+            children = [child for half in halves for child in polygon_parts(part.intersection(half))]
+            if len(children) < 2 or max(len(p.exterior.coords) for p in children) >= coordinates:
+                children = polygon_parts(constrained_delaunay_triangles(part))
+        if len(children) < 2:
+            raise ValueError(f"Cannot partition polygon to fit the {limit}-byte CoT limit")
+        if len(result) + len(todo) + len(children) > maximum:
+            raise ValueError(f"Size-limited alert exceeds max_parts_per_alert ({maximum}); use simplification")
+        todo.extend(children)
+        split_count += 1
+    if split_count:
+        LOG.info("Partitioned oversized %s from %s (%s): up to %d bytes -> %d complete drawings, limit %d bytes",
+                 props.get("event", "alert"), props.get("senderName", "NWS"),
+                 props.get("id", "?"), largest, len(result), limit)
+    return result
+
+
 def compile_alerts(features, cfg, resolver, now):
     candidates, failed = {}, set()
     incomplete = False
@@ -654,8 +726,15 @@ def compile_alerts(features, cfg, resolver, now):
             continue
         try:
             props = feature.get("properties") or {}
-            if selected(props, cfg["filters"]) and expiration(props) > now:
+            if not selected(props, cfg["filters"]):
+                LOG.debug("Filtered %s id=%s messageType=%s severity=%s status=%s urgency=%s certainty=%s",
+                          props.get("event"), identity, props.get("messageType"), props.get("severity"),
+                          props.get("status"), props.get("urgency"), props.get("certainty"))
+            elif expiration(props) > now:
                 candidates[identity] = feature
+            else:
+                LOG.debug("Skipping ended %s id=%s message_expires=%s event_ends=%s",
+                          props.get("event"), identity, props.get("expires"), props.get("ends"))
         except (ValueError, TypeError) as exc:
             LOG.error("Malformed alert %s: %s", identity, exc)
             failed.add(identity)
@@ -698,24 +777,27 @@ def compile_alerts(features, cfg, resolver, now):
                 simplified = simplify_meters(part, cfg["geometry"]["simplify_meters"])
                 for repaired in polygon_parts(make_valid(simplified)):
                     final.extend(without_holes(repaired))
-            if len(final) > cfg["geometry"]["max_parts_per_alert"]:
-                raise ValueError(f"Alert has {len(final)} polygon parts; exceeds max_parts_per_alert")
+            digest = hashlib.sha256(identity.encode()).hexdigest()[:24]
+            uid_prefix = f"{cfg['tak']['namespace']}-{digest}"
+            final = fit_drawing_parts(final, uid_prefix, props, cfg, now, expiration(props), source)
             # Stable alert/part identity across refreshes; deterministic component order.
             final.sort(key=lambda p: (p.bounds, normalize(p).wkb_hex))
             local_packets, local_records = {}, {}
-            digest = hashlib.sha256(identity.encode()).hexdigest()[:24]
             for index, part in enumerate(final):
-                uid = f"{cfg['tak']['namespace']}-{digest}-{index}"
+                uid = f"{uid_prefix}-{index}"
                 packet, record = cot_polygon(uid, part, props, cfg, now, expiration(props), source)
-                limit = cfg["tak"]["udp_max_bytes"] if cfg["tak"]["protocol"] == "udp" else cfg["tak"]["max_event_bytes"]
-                if len(packet) > limit:
-                    raise ValueError(f"CoT is {len(packet)} bytes, limit {limit}; use TCP/TLS or configure simplification")
+                if packet_size(packet, cfg) > drawing_byte_limit(cfg):
+                    raise ValueError("CoT still exceeds the drawing byte limit after partitioning")
                 local_packets[uid] = packet
                 local_records[uid] = {**record, "alert_id": identity}
             packets.update(local_packets)
             records.update(local_records)
             if final:
                 matched += 1
+                LOG.debug("Prepared %s from %s id=%s messageType=%s source=%s bounds=%s drawings=%d largest_bytes=%d",
+                          props.get("event"), props.get("senderName", "NWS"), identity,
+                          props.get("messageType"), source, geom.bounds, len(final),
+                          max(packet_size(p, cfg) for p in local_packets.values()))
         except Exception as exc:
             LOG.error("Cannot convert %s (%s): %s", props.get("event"), identity, exc)
             failed.add(identity)
@@ -764,6 +846,11 @@ def send_packets(packets, cfg):
     if not packets:
         return
     opts = cfg["tak"]
+    # Validate the complete batch before opening a socket. Never rely on TCP
+    # fragmentation to make one oversized CoT acceptable to a receiving client.
+    for payload in packets:
+        if packet_size(payload, cfg) > drawing_byte_limit(cfg):
+            raise ValueError("CoT event exceeds the drawing byte limit; partition before sending")
     target = (opts["host"], opts["port"])
     total = len(packets)
 
