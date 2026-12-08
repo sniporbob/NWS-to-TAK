@@ -1,13 +1,13 @@
 # NWS to TAK
 
 Send National Weather Service (NWS) alert polygons to a TAK Server as CoT
-drawing shapes. The bridge polls the NWS API, resolves linked zone boundaries
+polygons. The bridge polls the NWS API, resolves linked zone boundaries
 when an alert has no polygon, filters the results, and submits them to a
 configured hostname/IP and port over TCP, TLS/TCP, or UDP.
 
-<img src=https://github.com/sniporbob/NWS-to-TAK/blob/main/images/ReadmeImg.png>
+<img src=images/ReadmeImg.png>
 
-Version **1.0.2**.
+Version **1.1.0**.
 Check with `python nws_to_tak.py --version`.
 Python **3.10+** is required.
 
@@ -16,7 +16,9 @@ selection, the full NWS event-type list, CAP severity/status filters, per-event
 colors, optional ATAK geofence metadata, persistent cleanup state, and automatic
 systemd setup. This is an independent community project.
 
-New in V1.0.2: Split large polygons so they aren't rejected by TAK Server. Use event end date instead of message expiration date.
+New in V1.1.0: Non-archived polygons are no longer restored after ATAK restarts.
+See [archive behavior](#archive-behavior) for the display differences and geofence
+exception.
 
 ## All command-line options
 
@@ -112,11 +114,11 @@ and include your contact email or project URL. In the existing `[api]` section
 of the config.toml file, set:
 
 ```toml
-user_agent = "nws-to-tak/1.0 (contact: weather-admin@example.org)"
+user_agent = "nws-to-tak/1.1 (contact: weather-admin@example.org)"
 ```
 
 Replace the example contact with your own. A project URL is also suitable, such
-as `"nws-to-tak/1.0 (https://your-project.example.org)"`. The script sends this
+as `"nws-to-tak/1.1 (https://your-project.example.org)"`. The script sends this
 value with every API request; it is unrelated to TAK login credentials. Use a
 contact intended for identifying your API traffic. This is so the NWS can
 contact you if there is a severe misconfiguration that is causing problems.
@@ -268,11 +270,39 @@ password itself does not go in the TOML config. See
 ignored for UDP/TLS.
 
 Large boundaries work best over TCP/TLS. UDP may require IP fragmentation below
-the configured 60,000-byte limit, making loss more likely. Oversized events are
-logged/rejected rather than sending XML fragments. `geometry.simplify_meters`
-optionally reduces detail in a local metric projection while preserving
-topology; zero preserves detail. The server may impose an additional
-message-size limit.
+the configured 60,000-byte limit, making loss more likely. Large polygons are
+split into complete pieces within that limit, preserving their full footprint.
+Lower configured size limits are honored; oversized metadata or too many pieces
+are logged as conversion failures. `geometry.simplify_meters` optionally reduces
+detail; zero preserves detail. The server may impose an additional message-size
+limit.
+
+## Archive behavior
+
+Set `archive` in the existing `[tak]` section to choose cleanup or drawing-style
+interaction:
+
+| Setting | After an ATAK restart | Labels and alert details |
+| --- | --- | --- |
+| `archive = false` (default) | Ordinary polygons are not restored. Active alerts return when the feed reconnects. | No name on the boundary. Select the point marker inside the polygon for its name and details. |
+| `archive = true` | Drawings remain until deleted. | Names appear on the boundary when `labels = true`; select the line for details. |
+
+**Geofenced alerts always use persistent drawings**, even with `archive = false`.
+Users who are offline when those alerts end can miss their delete messages and
+may need to remove them manually. To limit that cleanup, the supplied geofence
+event list contains only Tornado Warning and Flash Flood Warning; geofencing is
+disabled by default.
+
+Temporary polygons retain configured colors and fill opacity, but their outline
+weight is fixed at 2. `stroke_weight` applies to persistent drawings. Temporary
+polygons can also expire during a feed interruption according to
+`tak.stale_seconds` and ATAK's expiration handling; the default remains 300
+seconds.
+
+When upgrading, keep your config and runtime folder. The bridge removes tracked
+old drawings as it replaces them. Existing config values override the new
+defaults, so review your geofence lists; both lists empty still selects every
+published alert when geofencing is enabled.
 
 ## Styling and geofences
 
@@ -282,7 +312,8 @@ and values in between vary the transparency. Stroke colors are opaque.
 Base style applies first, severity overrides second, and exact event-name
 overrides last. Each override can set any of `stroke_color`, `fill_color`,
 `stroke_weight`, and `fill_opacity`; a complete commented example is in the
-config. Setting only a stroke color leaves the fill color inherited.
+config. Setting only a stroke color leaves the fill color inherited. See
+[archive behavior](#archive-behavior) for line-width and selection differences.
 
 Remarks carry the alert headline, area, severity, timing, description,
 instructions, and geometry source. `geofence.enabled=true` adds ATAK metadata
@@ -291,7 +322,8 @@ custom UIDs, and optional height limits in **meters above the ellipsoid**, not
 feet or MSL.
 
 Optionally limit geofences by event type and/or CAP severity. For example, edit
-the existing `[geofence]` section:
+the existing `[geofence]` section. By default, only the two named warnings are
+selected; adding severities expands that selection:
 
 ```toml
 enabled = true
@@ -320,10 +352,8 @@ are still sent with their usual styling, without added geofence metadata.
 Monitoring and notifications run on receiving clients. Verify imported-fence
 behavior and notification settings on your ATAK version. The bounding sphere is
 a nearby-object search radius, not a buffer around the hazard; the script
-enlarges it to cover the polygon, up to ATAK's 5,000 km limit. Selectors govern
-the metadata sent by the bridge; changing them does not request removal of
-geofences already stored on clients. Disable/remove existing fences on the
-client as needed when changing the policy.
+enlarges it to cover the polygon, up to ATAK's 5,000 km limit. If an old geofence
+remains after changing these settings, remove it on the client.
 
 Disjoint areas become separate shapes. Freeform CoT has one ring, so holes are
 preserved by splitting the polygon into pieces. This can add internal lines;
@@ -333,21 +363,19 @@ entry/exit events. Clipping and simplification also affect the fence perimeter.
 ## State, cleanup, and operation
 
 The script gives each alert/part a stable UID in `tak.namespace`, so refreshes
-update existing drawings. Component ordering is deterministic; changes in
+update existing polygons. Component ordering is deterministic; changes in
 geometry can reuse some part UIDs for different pieces and delete unused parts.
-The earlier of alert `ends` and `expires` limits its lifetime. CoT timestamps
-are refreshed after preparation, so a long first zone fetch does not consume
-their short stale window before sending.
+The NWS event `ends` time limits its lifetime when present; otherwise the message
+`expires` time is used. Switching an alert between temporary and persistent
+formats replaces the tracked old object. CoT timestamps are refreshed after
+preparation, so a long first zone fetch does not consume their stale window
+before sending.
 
-Drawings may remain in TAK beyond CoT stale time. The bridge therefore sends
-explicit `t-x-d-d`/`__forcedelete` tasks for expired, withdrawn, filtered-out,
-or out-of-region shapes, repeating pending attempts across polls. Cleanup
-depends on the bridge running and server/client receipt, usually within a
-polling interval plus processing time. `archive=true` requests local client
-persistence; it defaults to false (recommended), meaning all polygons will
-disappear from ATAK when it is restarted. `archive=true` can result in
-significant manual polygon cleanup effort required for each EUD. Client deletion
-rules can also affect cleanup.
+The bridge sends deletes for expired, withdrawn, filtered-out, or out-of-region
+polygons for up to `tak.delete_repeats` successful send cycles (default 3), then
+forgets them. Connected clients normally receive cleanup on the next poll plus
+processing time. Clients that miss all delete attempts may need manual cleanup
+of persistent drawings; see [archive behavior](#archive-behavior).
 
 An incomplete API request retains previous unexpired drawings. An individual
 conversion/zone failure retains that alert's prior unexpired drawings. Known
@@ -425,10 +453,11 @@ systemd. Stop the foreground process before enabling its systemd service.
 | Invalid config / duplicate TOML keys | Edit the existing sections rather than appending duplicate section headings; use `--check-config`. |
 | Only some shapes appear | Increase `send_interval_seconds`, e.g. `0.5`, and use `--once --verbose`; correlate UIDs with server logs. Check listener/client limits. `tcp_mode=single` may improve compatibility |
 | CoT is too large | Prefer TCP/TLS or choose a nonzero `simplify_meters`; inspect the logged size and server cap. |
+| No name on the boundary / cannot select the line | With `archive = false`, select the point marker for alert details. Use `archive = true` for boundary labels and line selection; see [archive behavior](#archive-behavior). |
 | TLS validation error | Check CA/client files, certificate lifetime, and expected hostname; verification remains enabled. |
 | Another bridge is using the state file | Stop the running manual/service instance; use distinct state files for independent feeds. |
 | Service does not start | Inspect `journalctl`; verify checkout/venv/config permissions and the service account. Rerun the installer if paths changed. |
-| Shapes remain after stopping | Cleanup requires the process and delivery path to be active; retain state and resume, or remove the drawings on the client. |
+| Shapes remain after stopping | Resume the bridge with its existing state for deletes. Ordinary non-archived polygons are not restored after an ATAK restart; geofenced or archived drawings may need manual removal. |
 
 For a reproducible report, run one cycle with `--once --verbose`, note the
 application/Python/TAK versions and transport settings, and include the relevant

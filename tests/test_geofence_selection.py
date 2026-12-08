@@ -1,4 +1,4 @@
-"""Geofence selectors change metadata, independently of polygon publication."""
+"""Geofence selectors choose the native drawing format without filtering alerts."""
 from copy import deepcopy
 from pathlib import Path
 import sys
@@ -8,7 +8,7 @@ import xml.etree.ElementTree as ET
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import nws_to_tak as bridge
-from test_bridge import NOW, FakeResolver, alert, config
+from test_bridge import NOW, FakeResolver, alert, config, cot_geometry
 from shapely.geometry import box, mapping
 
 
@@ -16,6 +16,8 @@ class GeofenceSelectionTests(unittest.TestCase):
     def render(self, settings, event="Tornado Warning", severity="Severe"):
         cfg = config()
         cfg["filters"]["severities"] = list(bridge.SEVERITIES)
+        # These tests exercise explicit selectors independently of defaults.
+        cfg["geofence"].update(event_types=[], severities=[])
         cfg["geofence"].update(settings)
         feature = alert(mapping(box(-84.5, 35.5, -84, 36)), event=event, severity=severity)
         packets, records, failed, incomplete = bridge.compile_alerts([feature], cfg, FakeResolver(), NOW)
@@ -60,12 +62,17 @@ class GeofenceSelectionTests(unittest.TestCase):
                 root, _ = self.render(settings, event, severity)
                 self.assertEqual(root.find("detail/__geofence") is not None, expected)
 
-    def test_selection_changes_only_geofence_metadata(self):
+    def test_selection_changes_format_and_uid_but_preserves_geometry_and_lifetime(self):
         with_fence, fenced_records = self.render({"enabled": True, "severities": ["Severe"]})
         without_fence, plain_records = self.render({"enabled": True, "severities": ["Extreme"]})
-        with_fence.find("detail").remove(with_fence.find("detail/__geofence"))
-        self.assertEqual(ET.tostring(with_fence), ET.tostring(without_fence))
-        self.assertEqual(fenced_records, plain_records)
+        self.assertEqual(with_fence.get("type"), bridge.DRAWING_TYPE)
+        self.assertEqual(without_fence.get("type"), bridge.TEMPORARY_POLYGON_TYPE)
+        self.assertNotEqual(with_fence.get("uid"), without_fence.get("uid"))
+        self.assertTrue(cot_geometry(with_fence).equals(cot_geometry(without_fence)))
+        self.assertEqual(with_fence.get("stale"), without_fence.get("stale"))
+        self.assertEqual(with_fence.findtext("detail/remarks"), without_fence.findtext("detail/remarks"))
+        self.assertEqual(next(iter(fenced_records.values()))["expires"],
+                         next(iter(plain_records.values()))["expires"])
 
     def test_geofence_selection_cannot_bypass_publication_filters(self):
         cfg = config()
@@ -105,14 +112,16 @@ class GeofenceSelectionTests(unittest.TestCase):
         settings.update(enabled=True, severities=["Unknown"])
         self.assertTrue(bridge.geofence_selected({}, settings))
 
-    def test_omitted_selectors_keep_enabled_all_behavior(self):
+    def test_omitted_selectors_default_to_tornado_and_flash_flood_warnings(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "config.toml"
             path.write_text('[filters]\nall_event_types=true\n[geofence]\nenabled=true\n')
             cfg = bridge.load_config(path)
-        self.assertEqual(cfg["geofence"]["event_types"], [])
+        self.assertEqual(cfg["geofence"]["event_types"], ["Tornado Warning", "Flash Flood Warning"])
         self.assertEqual(cfg["geofence"]["severities"], [])
-        self.assertTrue(bridge.geofence_selected({"event": "Wind Advisory", "severity": "Minor"}, cfg["geofence"]))
+        self.assertFalse(bridge.geofence_selected({"event": "Wind Advisory", "severity": "Minor"}, cfg["geofence"]))
+        for event in ("Tornado Warning", "Flash Flood Warning"):
+            self.assertTrue(bridge.geofence_selected({"event": event, "severity": "Severe"}, cfg["geofence"]))
 
     def test_invalid_selector_values_are_rejected(self):
         for settings in [

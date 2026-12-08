@@ -83,6 +83,15 @@ def parse_cot_stream(chunks):
     return events
 
 
+def cot_geometry(root):
+    """Read the transmitted ring from either ATAK-supported representation."""
+    vertices = root.findall("detail/shape/polyline/vertex")
+    if vertices:
+        return Polygon([(float(v.get("lon")), float(v.get("lat"))) for v in vertices])
+    pairs = [tuple(map(float, e.get("point").split(","))) for e in root.findall("detail/link")]
+    return Polygon([(lon, lat) for lat, lon in pairs])
+
+
 class GeometryTests(unittest.TestCase):
     def test_nested_feature_geometry_collections_and_multipolygon(self):
         p = mapping(box(-84.5, 35.5, -84, 36))
@@ -259,10 +268,7 @@ class ConversionTests(unittest.TestCase):
         cfg["region"]["clip"] = True
         packets = self.compile([alert(mapping(box(-90, 30, -80, 40)))], cfg)[0]
         root = ET.fromstring(next(iter(packets.values())))
-        pairs = [tuple(map(float, e.attrib["point"].split(",")))
-                 for e in root.findall("detail/link")]
-        poly = Polygon([(lon, lat) for lat, lon in pairs])
-        self.assertTrue(poly.equals(cfg["_roi"]))
+        self.assertTrue(cot_geometry(root).equals(cfg["_roi"]))
 
     def test_escaped_closed_cot_and_color_priority(self):
         cfg = config()
@@ -270,10 +276,10 @@ class ConversionTests(unittest.TestCase):
         packets, records, failed, _ = self.compile([alert(mapping(box(-84.5, 35.5, -84, 36)))], cfg)
         uid, payload = next(iter(packets.items()))
         root = ET.fromstring(payload)
-        self.assertEqual(root.attrib["type"], "u-d-f")
-        links = root.findall("detail/link")
-        self.assertEqual(links[0].attrib["point"], links[-1].attrib["point"])
-        lat, lon = map(float, links[0].attrib["point"].split(","))
+        self.assertEqual(root.attrib["type"], b.TEMPORARY_POLYGON_TYPE)
+        vertices = root.findall("detail/shape/polyline/vertex")
+        self.assertEqual(vertices[0].attrib, vertices[-1].attrib)
+        lat, lon = float(vertices[0].get("lat")), float(vertices[0].get("lon"))
         self.assertGreater(lat, 35)
         self.assertLess(lon, -83)
         self.assertIn("<polygon> & instructions", root.findtext("detail/remarks"))
@@ -360,7 +366,7 @@ class StateTests(unittest.TestCase):
         task = ET.fromstring(b.cot_delete(self.uid, pending[self.uid]["record"], NOW))
         self.assertEqual(task.attrib["type"], "t-x-d-d")
         self.assertEqual(task.find("detail/link").attrib,
-                         {"uid": self.uid, "relation": "p-p", "type": "u-d-f"})
+                         {"uid": self.uid, "relation": "p-p", "type": b.TEMPORARY_POLYGON_TYPE})
         self.assertIsNotNone(task.find("detail/__forcedelete"))
 
     def test_api_or_specific_alert_failure_preserves_unexpired(self):
@@ -565,7 +571,7 @@ class SocketTests(unittest.TestCase):
             for packet in packets:
                 data, _ = server.recvfrom(65535)
                 self.assertEqual(data, packet)
-                self.assertEqual(ET.fromstring(data).attrib["type"], "u-d-f")
+                self.assertEqual(ET.fromstring(data).attrib["type"], b.TEMPORARY_POLYGON_TYPE)
 
     def test_tcp_single_sends_three_distinct_polygons_on_three_connections(self):
         cfg = config()

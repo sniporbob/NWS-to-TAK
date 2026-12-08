@@ -1,5 +1,10 @@
 #!/usr/bin/env python3
-"""NWS alert polygons -> TAK CoT. Python 3.10+. See config.toml and README.md."""
+"""NWS alert polygons -> TAK CoT. Python 3.10+. See config.toml and README.md.
+
+With archive=false, ordinary polygons are not restored after ATAK restarts.
+Geofenced polygons always use persistent drawings; offline clients that miss
+their delete messages may need manual cleanup.
+"""
 from __future__ import annotations
 
 import sys
@@ -56,10 +61,14 @@ except ImportError as exc:
         f'Missing dependency: {exc}. Run: "{sys.executable}" -m pip install -r requirements.txt'
     )
 
-VERSION = "1.0.2"
+VERSION = "1.1.0"
 # ATAK Common Commo's streaming receiver has a UDP-sized per-message buffer,
 # even over TCP/TLS. Leave headroom for XML/protobuf transport framing.
 ATAK_DRAWING_BYTES = 60000
+DRAWING_TYPE = "u-d-f"
+# A generic, non-atom point: ATAK applies marker expiry without the extra delay
+# used for stale tactical units. Its <shape> polyline is removed with its owner.
+TEMPORARY_POLYGON_TYPE = "b-m-p-s-p"
 UTC = timezone.utc
 LOG = logging.getLogger("nws_tak")
 STOP = threading.Event()
@@ -88,7 +97,8 @@ DEFAULTS = {
     "style": {"stroke_color": "#FFAA00", "fill_color": "#FFAA00",
               "fill_opacity": 45, "stroke_weight": 3.0,
               "by_severity": {}, "by_event": {}},
-    "geofence": {"enabled": False, "event_types": [], "severities": [],
+    "geofence": {"enabled": False,
+                 "event_types": ["Tornado Warning", "Flash Flood Warning"], "severities": [],
                  "tracking": True, "trigger": "Entry",
                  "monitor": "TAKUsers", "monitor_uids": [],
                  "bounding_sphere_meters": 160000, "elevation_monitored": False,
@@ -575,6 +585,15 @@ def geofence_selected(props, settings):
     )
 
 
+def polygon_cot_type(props, cfg):
+    # DrawingShape archives itself even without <archive/>. Keep that format
+    # only for explicit persistence or native geofencing (which rejects the
+    # plain Polyline created by a marker's <shape> detail).
+    if cfg["tak"]["archive"] or geofence_selected(props, cfg["geofence"]):
+        return DRAWING_TYPE
+    return TEMPORARY_POLYGON_TYPE
+
+
 def xml_clean(value):
     # CAP text can contain control characters that XML 1.0 cannot represent.
     return "".join(c for c in str(value or "") if c in "\t\n\r" or
@@ -592,18 +611,32 @@ def event_base(uid, cot_type, lat, lon, now, stale):
 
 def cot_polygon(uid, poly, props, cfg, now, expires, source):
     center = poly.representative_point()
-    event, detail = event_base(uid, "u-d-f", center.y, center.x, now,
+    cot_type = polygon_cot_type(props, cfg)
+    event, detail = event_base(uid, cot_type, center.y, center.x, now,
                                min(expires, now + timedelta(seconds=cfg["tak"]["stale_seconds"])))
-    for lon, lat in poly.exterior.coords:
-        ET.SubElement(detail, "link", point=f"{lat:.7f},{lon:.7f}")
     style = dict(cfg["style"])
     style.update(style["by_severity"].get(props.get("severity"), {}))
     style.update(style["by_event"].get(props.get("event"), {}))
     stroke = str(argb(style["stroke_color"]))
+    fill = str(argb(style["fill_color"], style["fill_opacity"]))
+    if cot_type == TEMPORARY_POLYGON_TYPE:
+        # ATAK's ShapeDetailHandler updates the same child via ownerUID and
+        # removes it when its marker is removed. Do not send <archive> at all:
+        # ATAK treats even <archive value="false"/> as an archive request.
+        # This handler fixes child line width at 2; stroke_weight remains
+        # supported for standalone drawings only. Tap the marker for remarks.
+        shape_detail = ET.SubElement(detail, "shape")
+        polyline = ET.SubElement(shape_detail, "polyline", closed="true",
+                                 color=stroke, fillColor=fill)
+        for lon, lat in poly.exterior.coords:
+            ET.SubElement(polyline, "vertex", lat=f"{lat:.7f}", lon=f"{lon:.7f}")
+    else:
+        for lon, lat in poly.exterior.coords:
+            ET.SubElement(detail, "link", point=f"{lat:.7f},{lon:.7f}")
     ET.SubElement(detail, "strokeColor", value=stroke)
     ET.SubElement(detail, "color", value=stroke)
     ET.SubElement(detail, "strokeWeight", value=str(style["stroke_weight"]))
-    ET.SubElement(detail, "fillColor", value=str(argb(style["fill_color"], style["fill_opacity"])))
+    ET.SubElement(detail, "fillColor", value=fill)
     callsign = xml_clean(f"{cfg['tak']['callsign_prefix']} {props.get('event', 'Alert')}")
     ET.SubElement(detail, "contact", callsign=callsign)
     ET.SubElement(detail, "labels_on", value=str(cfg["tak"]["labels"]).lower())
@@ -639,13 +672,15 @@ def cot_polygon(uid, poly, props, cfg, now, expires, source):
             for monitor_uid in gf["monitor_uids"]:
                 ET.SubElement(fence, "monitor", uid=monitor_uid)
     return ET.tostring(event, encoding="utf-8"), {
-        "lat": center.y, "lon": center.x, "callsign": callsign, "expires": iso(expires)}
+        "lat": center.y, "lon": center.x, "callsign": callsign, "expires": iso(expires),
+        "cot_type": cot_type}
 
 
 def cot_delete(uid, record, now):
     event, detail = event_base(str(uuid.uuid4()), "t-x-d-d", record["lat"], record["lon"],
                                now, now + timedelta(minutes=5))
-    ET.SubElement(detail, "link", uid=uid, relation="p-p", type="u-d-f")
+    # Records from earlier builds have no cot_type and always describe drawings.
+    ET.SubElement(detail, "link", uid=uid, relation="p-p", type=record.get("cot_type", DRAWING_TYPE))
     ET.SubElement(detail, "__forcedelete")
     return ET.tostring(event, encoding="utf-8")
 
@@ -682,6 +717,10 @@ def fit_drawing_parts(parts, uid_prefix, props, cfg, now, expires, source):
         detail = event.find("detail")
         for link in list(detail.findall("link")):
             detail.remove(link)
+        polyline = detail.find("shape/polyline")
+        if polyline is not None:
+            for vertex in list(polyline.findall("vertex")):
+                polyline.remove(vertex)
         if packet_size(ET.tostring(event, encoding="utf-8"), cfg) >= limit:
             raise ValueError(f"CoT metadata alone exceeds {limit} bytes; shorten alert text or metadata")
         coordinates = len(part.exterior.coords)
@@ -779,6 +818,12 @@ def compile_alerts(features, cfg, resolver, now):
                     final.extend(without_holes(repaired))
             digest = hashlib.sha256(identity.encode()).hexdigest()[:24]
             uid_prefix = f"{cfg['tak']['namespace']}-{digest}"
+            if polygon_cot_type(props, cfg) == TEMPORARY_POLYGON_TYPE:
+                # Reusing a DrawingShape UID for a Marker fails ATAK's class
+                # checks. A separate deterministic identity lets normal state
+                # reconciliation retire the old drawing during this upgrade,
+                # and handles later geofence/archive setting changes as well.
+                uid_prefix += "-marker"
             final = fit_drawing_parts(final, uid_prefix, props, cfg, now, expiration(props), source)
             # Stable alert/part identity across refreshes; deterministic component order.
             final.sort(key=lambda p: (p.bounds, normalize(p).wkb_hex))
@@ -803,6 +848,9 @@ def compile_alerts(features, cfg, resolver, now):
             failed.add(identity)
     LOG.info("%d feed alerts, %d selected, %d matched alerts, %d CoT polygons, %d failed alerts",
              len(features), len(candidates), matched, len(packets), len(failed))
+    temporary = sum(record["cot_type"] == TEMPORARY_POLYGON_TYPE for record in records.values())
+    LOG.info("Polygon formats: %d temporary marker-owned, %d persistent ATAK drawings",
+             temporary, len(records) - temporary)
     return packets, records, failed, incomplete
 
 
@@ -937,6 +985,8 @@ def read_state(cfg):
             number(record["lon"], "state longitude", -180, 180)
             if not isinstance(record["alert_id"], str):
                 raise ValueError("Invalid alert_id in state file")
+            if record.get("cot_type", DRAWING_TYPE) not in {DRAWING_TYPE, TEMPORARY_POLYGON_TYPE}:
+                raise ValueError("Invalid cot_type in state file")
     return data
 
 
