@@ -114,11 +114,11 @@ and include your contact email or project URL. In the existing `[api]` section
 of the config.toml file, set:
 
 ```toml
-user_agent = "nws-to-tak/1.0 (contact: weather-admin@example.org)"
+user_agent = "nws-to-tak/1.1 (contact: weather-admin@example.org)"
 ```
 
 Replace the example contact with your own. A project URL is also suitable, such
-as `"nws-to-tak/1.0 (https://your-project.example.org)"`. The script sends this
+as `"nws-to-tak/1.1 (https://your-project.example.org)"`. The script sends this
 value with every API request; it is unrelated to TAK login credentials. Use a
 contact intended for identifying your API traffic. This is so the NWS can
 contact you if there is a severe misconfiguration that is causing problems.
