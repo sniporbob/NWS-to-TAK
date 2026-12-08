@@ -1,5 +1,21 @@
 # Changelog
 
+## 1.1.0
+
+- With `tak.archive=false`, publish ordinary alerts as temporary polygons that
+  are not restored after ATAK restarts. Names and details are accessed through
+  their point markers; the boundary has no name and cannot be selected.
+- Retain persistent drawings for geofenced alerts and for `tak.archive=true`.
+  Document that clients missing their delete messages may need manual cleanup.
+- Default geofence event selectors to Tornado Warning and Flash Flood Warning,
+  with geofencing still disabled. Existing config selectors remain authoritative.
+- Keep stable identities across refreshes/restarts, retire tracked old drawings
+  during format changes, and preserve bounded delete retries and size limits.
+- Report temporary/persistent polygon counts. Keep polling, stale-time defaults,
+  dependencies, and command-line arguments unchanged.
+- Add archive behavior guidance and regressions for hybrid geometry, restart
+  migration, and geofence/archive setting changes.
+
 ## 1.0.2
 
 - Use the NWS event `ends` time for drawing lifetime when present, falling back

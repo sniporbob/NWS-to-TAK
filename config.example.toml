@@ -184,9 +184,12 @@ port = 8087               # Replace with YOUR configured CoT input port.
 timeout_seconds = 15
 namespace = "nws-weather" # Unique per independent feed/region; keep stable across restarts.
 callsign_prefix = "NWS"
-stale_seconds = 300       # Minimum twice poll_seconds; capped by alert expiry/ends.
-archive = false           # true asks TAK clients to persist drawings locally.
-labels = true
+stale_seconds = 300       # Minimum twice poll_seconds; capped by event ends (expires if absent).
+archive = false           # false: ordinary polygons are not restored after ATAK restarts.
+                          # Select their point marker for details; no boundary names.
+                          # true: persistent drawings with line selection/boundary labels.
+                          # Geofenced alerts always use persistent drawings. See README.
+labels = true             # Marker labels when archive=false; boundary labels on drawings.
 max_event_bytes = 1000000 # TCP/TLS event limit (your server may impose a smaller limit).
 udp_max_bytes = 60000     # One complete event/datagram, NEVER fragment XML manually.
 send_interval_seconds = 0.05 # Gap BETWEEN events, including separate TCP connections.
@@ -215,20 +218,21 @@ max_parts_per_alert = 2000 # Exceeding a limit logs an error; never silently dro
 # Stroke colors are opaque. No need to calculate signed TAK colors.
 stroke_color = "#FFAA00"
 fill_color = "#FFAA00"
-fill_opacity = 45           # 0 = fully transparent; 255 = fully opaque. Higher = less transparent.
-stroke_weight = 3.0
+fill_opacity =  0          # 0 = fully transparent; 255 = fully opaque. Higher = less transparent.
+stroke_weight = 2.0        # Persistent drawings only; temporary polygons use weight 2.
 
 # Priority: base style -> severity override -> exact event override.
 # Both override kinds accept stroke_color, fill_color, stroke_weight, fill_opacity.
 [style.by_severity.Extreme]
 stroke_color = "#FF0000"
 fill_color = "#FF0000"
-fill_opacity = 65
+fill_opacity = 35
 stroke_weight = 3.0
 
 [style.by_severity.Severe]
 stroke_color = "#FF6600"
 fill_color = "#FF6600"
+fill_opacity = 10
 
 [style.by_severity.Moderate]
 stroke_color = "#FFCC00"
@@ -245,14 +249,15 @@ fill_color = "#AAAAAA"
 [style.by_event."Tornado Warning"]
 stroke_color = "#FF0000"
 fill_color = "#FF0000"
-stroke_weight = 4.0
+fill_opacity = 50
+stroke_weight = 5.0
 
 [style.by_event."Severe Thunderstorm Warning"]
 stroke_color = "#FFFF00"
 fill_color = "#FFFF00"
 
 [style.by_event."Flash Flood Warning"]
-stroke_color = "#00FF00"
+stroke_color = "#0000FF"
 fill_color = "#00FF00"
 
 # Add more overrides using the exact event name. All supported parameters are shown:
@@ -266,14 +271,16 @@ fill_color = "#00FF00"
 # Emitted as ATAK __geofence metadata. Monitoring/notifications run on each client.
 # Verify behavior on your ATAK version before depending on it operationally.
 enabled = false
-# Optional selectors apply ONLY to adding geofence metadata, not to drawing alerts.
+# Optional selectors choose native geofenced drawings without filtering alerts.
+# Geofenced drawings can persist on clients that miss deletes while offline.
+# Other alerts use temporary marker-owned polygons when tak.archive=false.
 # With enabled=true and BOTH lists empty, every published alert gets a geofence.
 # If either list is populated, an event type OR severity match adds a geofence.
 # Empty lists contribute no matches when the other list is populated.
-event_types = []          # e.g. ["Tornado Warning", "Flash Flood Warning"]. Exact NWS names.
+event_types = ["Tornado Warning", "Flash Flood Warning"] # Exact NWS names.
 severities = []           # e.g. ["Extreme", "Severe"]. Allowed: Extreme, Severe, Moderate, Minor, Unknown.
 tracking = true
-trigger = "Entry"        # Entry | Exit | Both. Case-sensitive.
+trigger = "Both"        # Entry | Exit | Both. Case-sensitive.
 monitor = "TAKUsers"     # TAKUsers | Friendly | Hostile | All | Custom.
 monitor_uids = []         # Required for Custom; exact TAK object UIDs.
 bounding_sphere_meters = 160000 # Nearby-object search radius, NOT a warning buffer.
