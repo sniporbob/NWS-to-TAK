@@ -8,7 +8,7 @@
 # Visit https://api.weather.gov/ and use Authorize -> userAgent to configure the
 # same value for interactive website requests; that does not configure this script
 # or register the value globally. See README.md: "NWS User-Agent and website Authorize".
-user_agent = "nws-to-tak/1.0 (contact: your-email@example.com)"
+user_agent = "nws-to-tak/1.1 (contact: your-email@example.com)"
 areas = []                 # Optional API restriction, e.g. ["TN", "NC", "VA"].
                            # [] fetches nationally; an enabled region box then filters locally.
                            # Include ALL states/marine areas crossing your box if restricting.
